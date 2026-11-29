@@ -25,7 +25,12 @@ const withinBookingWindow=async date=>{const s=await settings();const parts=new 
 const mapA=x=>({id:x.id,date:x.date,time:x.time,durationMin:Number(x.duration_min),serviceId:x.service_id,serviceName:x.service_name,clientName:x.client_name,clientPhone:x.client_phone,note:x.note||'',status:x.status,createdAt:Number(x.created_at),blocked:Boolean(x.blocked)});
 async function settings(){let [s]=await q('SELECT * FROM settings WHERE id="main";');if(!s)throw new Error('Database is not initialized');return s;}
 async function pinHash(pin,salt){return (await pbkdf2(String(pin),salt,180000,32,'sha256')).toString('hex');}
-async function authorized(pin){const s=await settings();const [salt,hash]=String(s.pin_hash).split(':');if(!salt||!/^[a-f0-9]{64}$/i.test(hash||''))return false;const actual=await pinHash(pin,salt);return crypto.timingSafeEqual(Buffer.from(actual,'hex'),Buffer.from(hash,'hex'));}
+async function authorized(pin){if(!/^\d{6,8}$/.test(String(pin||'')))return false;const s=await settings();const [salt,hash]=String(s.pin_hash).split(':');if(!salt||!/^[a-f0-9]{64}$/i.test(hash||''))return false;const actual=await pinHash(pin,salt);return crypto.timingSafeEqual(Buffer.from(actual,'hex'),Buffer.from(hash,'hex'));}
+const failedMasterLogins=new Map();
+const loginWindowMs=15*60*1000, maxLoginAttempts=5;
+const sourceIp=event=>event.requestContext?.identity?.sourceIp||event.requestContext?.http?.sourceIp||event.requestContext?.sourceIp||'';
+function loginBlocked(ip,now){const entry=failedMasterLogins.get(ip);if(!entry)return false;if(entry.blockedUntil>now)return true;if(now-entry.windowStartedAt>=loginWindowMs){failedMasterLogins.delete(ip);return false;}return entry.attempts>=maxLoginAttempts;}
+function recordLoginFailure(ip,now){if(!ip)return;let entry=failedMasterLogins.get(ip);if(!entry||now-entry.windowStartedAt>=loginWindowMs)entry={windowStartedAt:now,attempts:0,blockedUntil:0};entry.attempts++;if(entry.attempts>=maxLoginAttempts)entry.blockedUntil=now+loginWindowMs;failedMasterLogins.set(ip,entry);if(failedMasterLogins.size>1000)for(const [key,value] of failedMasterLogins)if(now-value.windowStartedAt>=loginWindowMs)failedMasterLogins.delete(key);}
 async function scheduleAllows(date,time,duration){
  const s=await settings();const day=new Date(`${date}T12:00:00Z`).getUTCDay();
  if(!JSON.parse(s.work_days).includes(day))return false;
@@ -108,7 +113,10 @@ exports.handler=async event=>{
   if(path==='/api/appointments/lookup'&&method==='POST'){const phone=phoneNorm(body.phone);if(phone.replace(/\D/g,'').length<10||phone.length>32)return error(400,'input','A valid phone number is required');const rows=await q(`SELECT * FROM appointments WHERE phone_normalized=${quote(phone)} AND status="confirmed" ORDER BY date,time;`);return json(200,{appointments:rows.map(mapA)});}
   if(path==='/api/appointments/cancel'&&method==='POST'){const phone=phoneNorm(body.phone);if(phone.replace(/\D/g,'').length<10||phone.length>32||typeof body.id!=='string'||body.id.length>80)return error(400,'input','A valid phone number and appointment id are required');await q(`UPDATE appointments SET status="cancelled" WHERE id=${quote(body.id)} AND phone_normalized=${quote(phone)} AND status="confirmed";`);return json(200,{ok:true});}
   if(path.startsWith('/api/master/')){
-   if(!await authorized(body.pin))return error(401,'pin','Invalid PIN');
+   const ip=sourceIp(event),now=Date.now();
+   if(ip&&loginBlocked(ip,now))return error(429,'rate_limited','Too many failed PIN attempts. Try again in 15 minutes.');
+   if(!await authorized(body.pin)){recordLoginFailure(ip,now);return error(401,'pin','Invalid PIN');}
+   if(ip)failedMasterLogins.delete(ip);
    if(path.endsWith('/appointments/list')){const rows=await q(`SELECT * FROM appointments WHERE date >= ${quote(body.from)} AND date <= ${quote(body.to)} ORDER BY date,time;`);return json(200,{appointments:rows.map(mapA)});}
    if(path.endsWith('/appointments/create')){if(!validDate(body.date)||!validTime(body.time)||String(body.clientName||'—').length>120||String(body.clientPhone||'').length>32||String(body.note||'').length>1000)return error(400,'input','Invalid appointment details');const s=await getService(body.serviceId);if(!s)return error(400,'service','Unknown service');const dur=Number(s.duration_min);const a=await insertAppointmentSerializable({date:body.date,time:body.time,durationMin:dur,serviceId:s.id,serviceName:s.name,clientName:body.clientName||'—',clientPhone:body.clientPhone||'',note:body.note||'',blocked:!!body.blocked});if(a?.unavailable)return error(400,'schedule','Outside working hours');if(!a)return error(409,'occupied','This time is already booked');return json(201,{appointment:a});}
    if(path.endsWith('/appointments/delete')){await q(`DELETE FROM appointments WHERE id=${quote(body.id)};`);return json(200,{ok:true});}
@@ -119,6 +127,7 @@ exports.handler=async event=>{
   return error(404,'not_found','Not found');
  }catch(e){const detail=String(e?.message||'');console.error('booking-api failure',detail);if(/ABORTED|LOCKS_INVALIDATED|transaction.*conflict|concurrent/i.test(detail))return error(409,'occupied','This time was booked by another request');return error(500,'internal','Internal server error');}
 };
+
 
 
 
