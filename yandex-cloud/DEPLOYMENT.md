@@ -1,73 +1,40 @@
-# Запуск на Yandex Cloud
+# Развёртывание отдельного сайта
 
-Эта инструкция разворачивает отдельный сайт из `fitous52-a11y/manikur-yandex`. Существующий `fitous52-a11y/manikur-zapis` и его Kimi API остаются без изменений.
+Репозиторий: `fitous52-a11y/manikur-yandex`. Старый сайт `manikur-zapis` и его API не меняются.
 
-## Что понадобится
+## Уже создано
 
-- Доступ к Yandex Cloud: облако, каталог и подключённый платёжный аккаунт.
-- Доступ на запись в `fitous52-a11y/manikur-yandex`; существующий Kimi-репозиторий использовать нельзя.
-- Адрес API Gateway после его создания.
+- YDB Serverless: `manikur-booking-db`; миграция `migrations/001_init.sql` применена.
+- Cloud Function: `manikur-booking-api`; YDB endpoint и database path заданы в её окружении.
+- API Gateway: `https://d5dj2grrp1vt9orl32ec.fovt0b64.apigw.yandexcloud.net`.
+- GitHub Pages: `https://fitous52-a11y.github.io/manikur-yandex/`.
+- GitHub Actions variable `VITE_API_BASE_URL` настроена на адрес API Gateway; повторная сборка Pages завершилась успешно.
 
-У YDB Serverless есть ежемесячный бесплатный объём: 1 млн Request Units и 1 ГБ хранения; у Cloud Functions — 1 млн вызовов и 10 ГБ·ч вычислений. Использование сверх бесплатного объёма тарифицируется. Перед созданием ресурсов проверьте состояние платёжного аккаунта и установите бюджетное уведомление.
+## Что осталось для запуска записей
 
-## 1. Создать базу YDB
+Таблицы созданы, но базовые настройки мастера и услуги ещё не записаны в БД. Пока это не сделано, API не отдаёт страницу записи. Начальное заполнение выполняется **один раз** скриптом `yandex-cloud/seed-local.ps1`.
 
-1. В консоли Yandex Cloud выберите облако и каталог.
-2. Создайте базу Managed Service for YDB в режиме **Serverless**.
-3. Откройте сведения о базе и сохраните значения **Endpoint** и **Database path**. Это адреса подключения, не секреты.
-4. В редакторе запросов этой базы выполните SQL из `migrations/001_init.sql`.
-
-## 2. Создать сервисный аккаунт
-
-Создайте аккаунт `manikur-booking-api`. Дайте ему роль `ydb.editor` на конкретную базу, не на всё облако. Этот аккаунт будет подключён к Cloud Function. Для API Gateway назначьте ему же роль `functions.functionInvoker` на функцию, чтобы шлюз мог её вызвать.
-
-Для начального заполнения базы с компьютера нужен ключ этого аккаунта. Создайте ключ в консоли, сохраните файл за пределами репозитория и не отправляйте его в GitHub или чат.
-
-## 3. Заполнить настройки и услуги
-
-Установите Node.js и откройте PowerShell. Перейдите в `yandex-cloud/function`, установите пакет `ydb-sdk`, затем задайте переменные на время сеанса и запустите `node seed.js`:
+1. Откройте PowerShell в корне загруженного репозитория.
+2. В Windows PowerShell 5.1 запустите скрипт в отдельном процессе с обходом политики только для этого процесса:
 
 ```powershell
-$env:ENDPOINT = "<Endpoint из карточки базы>"
-$env:DATABASE = "<Database path из карточки базы>"
-$env:INITIAL_MASTER_PIN = "<ваш PIN из 6–8 цифр>"
-$env:YDB_SERVICE_ACCOUNT_KEY_FILE_CREDENTIALS = "<полный путь к файлу ключа вне репозитория>"
-node seed.js
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\yandex-cloud\seed-local.ps1"
 ```
 
-Удалите временные переменные после заполнения:
+3. Введите уникальный PIN мастера длиной 6–8 цифр в скрытый запрос. Скрипт получает временный IAM-токен через авторизованный `yc` CLI, передаёт его SDK только на время работы и удаляет временные переменные после выполнения. PIN и токен не пишутся в GitHub и файлы.
 
-```powershell
-Remove-Item Env:ENDPOINT, Env:DATABASE, Env:INITIAL_MASTER_PIN, Env:YDB_SERVICE_ACCOUNT_KEY_FILE_CREDENTIALS
-```
+Скрипт требует установленного `ydb-sdk` в `yandex-cloud/function` и успешно авторизованного `yc` CLI (`yc init`). Не запускайте его повторно после успешного заполнения: он сбросит PIN и стандартные услуги.
 
-Запустите `seed.js` только один раз: повторный запуск сбрасывает настройки и PIN на начальные.
+## Ресурсы и адреса
 
-## 4. Развернуть Cloud Function
+- YDB endpoint: `grpcs://ydb.serverless.yandexcloud.net:2135`
+- YDB database path: `/ru-central1/b1gfoosu720vranirkep/etn2edhp1j5ccbqleh82`
+- Cloud Function ID: `d4ecvvljgsg90r47skou`
+- API Gateway ID: `d5dj2grrp1vt9orl32ec`
+- API base URL: `https://d5dj2grrp1vt9orl32ec.fovt0b64.apigw.yandexcloud.net`
 
-1. Создайте функцию Node.js `manikur-booking-api` и загрузите архив `booking-function.zip` из этой папки.
-2. Укажите точку входа `index.handler`, память 512 МБ и тайм-аут 30 секунд.
-3. Выберите сервисный аккаунт `manikur-booking-api`.
-4. Задайте переменные окружения `ENDPOINT`, `DATABASE` и `ALLOWED_ORIGIN=https://fitous52-a11y.github.io`.
-5. Создайте версию функции и проверьте логи установки `ydb-sdk`.
+## Проверка после заполнения БД
 
-## 5. Создать API Gateway
+Откройте `<API base URL>/api/health`: ответ должен быть `{"ok":true,"database":"connected"}`. `/api/bootstrap` должен вернуть настройки рабочего времени и четыре услуги. Затем проверьте клиентскую запись и её отображение в кабинете мастера.
 
-1. Откройте `api-gateway.yaml` и замените `REPLACE_WITH_FUNCTION_ID` и `REPLACE_WITH_INVOKER_SERVICE_ACCOUNT_ID` на значения из консоли.
-2. Создайте API Gateway, вставив отредактированную спецификацию. Шлюз передаёт все `/api/...` запросы в функцию.
-3. Скопируйте HTTPS URL шлюза и проверьте `https://<gateway-url>/api/health`. Успех: `{"ok":true,"database":"connected"}`.
-
-## 6. Опубликовать клиентскую страницу
-
-Для репозитория `fitous52-a11y/manikur-yandex` включите GitHub Pages с источником GitHub Actions. Задайте Actions Variable `VITE_API_BASE_URL` равным базовому URL Gateway.
-
-Ожидаемая публичная ссылка: `https://fitous52-a11y.github.io/manikur-yandex/`. Кабинет мастера: `https://fitous52-a11y.github.io/manikur-yandex/#/master`.
-
-## Проверка перед передачей ссылки клиентам
-
-- `GET /api/health` подтверждает подключение к YDB.
-- `/api/bootstrap` возвращает четыре услуги и заданное расписание.
-- Создание записи отображается и на клиентской странице, и в кабинете мастера.
-- Два одновременных запроса на одно время не создают двойную запись.
-- Проверены CORS, отмена записи, блокировка времени, изменение PIN и просмотр сайта на телефоне.
-- Опубликованный фронтенд больше не содержит адреса `kimi.place`.
+Cloud Functions и YDB имеют бесплатные квоты, но сверх них может взиматься плата. В консоли Yandex Cloud настройте уведомление бюджета.
