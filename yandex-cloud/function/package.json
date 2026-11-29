@@ -1,0 +1,9 @@
+{
+  "name": "manikur-yandex-api",
+  "version": "1.0.0",
+  "main": "index.js",
+  "type": "commonjs",
+  "dependencies": {
+    "ydb-sdk": "^3.0.0"
+  }
+}
